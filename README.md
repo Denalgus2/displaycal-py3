@@ -21,7 +21,9 @@
 ## Quick Start (Windows 10 / 11)
 
 1. Install **Python 3.11 – 3.14** (64-bit) from [python.org](https://www.python.org/downloads/windows/) with *"Add Python to PATH"* enabled. *(Visual Studio C++ Build Tools are not required on 64-bit Windows.)*
-2. Clone this fork and run setup:
+2. **Option A — Easy `.exe` Installer (Recommended):**
+   - Download **`DisplayCAL-Setup.exe`** from the [Releases page](https://github.com/Denalgus2/displaycal-py3/releases) and double-click it. It automatically downloads this fork + ArgyllCMS 3.5.0 into `%LOCALAPPDATA%\DisplayCAL-ColorMunki`, creates `.venv`, builds `DisplayCAL.exe` & `ColorMunki-Smile-Driver.exe`, and creates Desktop & Start Menu shortcuts.
+3. **Option B — From Git:**
 
    ```powershell
    git clone https://github.com/Denalgus2/displaycal-py3.git
@@ -30,9 +32,9 @@
    ```
 
    *(Or double-click `windows\setup.bat`.)*
-3. Plug in your **ColorMunki Smile** and run `ColorMunki-Smile-Driver.exe` (or `windows\install-colormunki-smile-driver.bat`) to install the `libusb0` driver and click **Test Meter (Argyll)** to confirm detection.
+4. Plug in your **ColorMunki Smile** and run `ColorMunki-Smile-Driver.exe` (or `windows\install-colormunki-smile-driver.bat`) to install the `libusb0` driver and click **Test Meter (Argyll)** to confirm detection.
    - *Windows 11 note:* If **Memory Integrity (HVCI)** is enabled and blocks `libusb0.sys`, temporarily toggle it off under *Windows Security → Device security → Core isolation*.
-4. Launch DisplayCAL via **`DisplayCAL.exe`** (or `windows\launch-displaycal.bat`).
+5. Launch DisplayCAL via **`DisplayCAL.exe`** (or `windows\launch-displaycal.bat`).
 
 ---
 

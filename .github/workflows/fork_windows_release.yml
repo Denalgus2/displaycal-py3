@@ -1,0 +1,69 @@
+name: Fork Windows EXE Release
+
+on:
+  push:
+    tags:
+      - 'v*-colormunki.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v3.10.0-colormunki.1)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build & Publish Windows Helper EXEs
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Build native Windows EXEs
+        shell: pwsh
+        run: |
+          .\windows\build-exes.ps1
+          Get-FileHash DisplayCAL-Setup.exe, DisplayCAL.exe, ColorMunki-Smile-Driver.exe -Algorithm SHA256 |
+            Format-Table -AutoSize
+
+      - name: Generate SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $hashes = Get-FileHash DisplayCAL-Setup.exe, DisplayCAL.exe, ColorMunki-Smile-Driver.exe -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path -Leaf $_.Path)" }
+          $hashes | Set-Content -Encoding ascii SHA256SUMS.txt
+          Get-Content SHA256SUMS.txt
+
+      - name: Create GitHub Release with EXE assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        shell: pwsh
+        run: |
+          $notes = @"
+          ## DisplayCAL-py3 (ColorMunki Smile & Windows Fork) — $env:RELEASE_TAG
+
+          Built from \`Denalgus2/displaycal-py3\` on top of upstream \`eoyilmaz/displaycal-py3\`.
+
+          ### Easy Windows Install
+          1. Ensure **Python 3.11 – 3.14** (64-bit) is installed with *Add Python to PATH*.
+          2. Download and run **\`DisplayCAL-Setup.exe\`** below (automatically downloads this fork + ArgyllCMS 3.5.0 into \`%LOCALAPPDATA%\DisplayCAL-ColorMunki\`, sets up \`.venv\`, builds the launchers, and creates Desktop & Start Menu shortcuts).
+          3. Plug in your **X-Rite ColorMunki Smile** (\`USB\VID_0765&PID_6003\`), open **\`ColorMunki-Smile-Driver.exe\`**, click **Install Driver (Admin)**, unplug/re-plug the meter, and click **Test Meter (Argyll)**.
+          4. Launch **\`DisplayCAL.exe\`**.
+
+          > **Windows 11 Note:** If **Memory Integrity (HVCI)** is enabled and blocks \`libusb0.sys\`, temporarily toggle it off under *Windows Security -> Device security -> Core isolation*.
+
+          See [\`docs/FORK_CHANGES.md\`](https://github.com/Denalgus2/displaycal-py3/blob/develop/docs/FORK_CHANGES.md) for the full list of changes vs upstream.
+          "@
+          $notes | Set-Content -Encoding utf8 release_notes.md
+          gh release create "$env:RELEASE_TAG" `
+            DisplayCAL-Setup.exe `
+            DisplayCAL.exe `
+            ColorMunki-Smile-Driver.exe `
+            SHA256SUMS.txt `
+            patches/argyllcms-3.5.0-colormunki-smile.patch `
+            --title "DisplayCAL-py3 ColorMunki Smile Fork ($env:RELEASE_TAG)" `
+            --notes-file release_notes.md `
+            --latest

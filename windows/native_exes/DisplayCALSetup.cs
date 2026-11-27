@@ -8,7 +8,12 @@ using System.Windows.Forms;
 
 internal sealed class SetupForm : Form
 {
-    private readonly string _root;
+    private const string RepoZipUrl = "https://github.com/Denalgus2/displaycal-py3/archive/refs/heads/develop.zip";
+    private const string RepoGitUrl = "https://github.com/Denalgus2/displaycal-py3.git";
+
+    private readonly string _exeDir;
+    private readonly string _installRoot;
+    private readonly bool _isLocalRepo;
     private readonly CheckBox _desktopShortcutCb;
     private readonly CheckBox _startMenuShortcutCb;
     private readonly CheckBox _installDriverCb;
@@ -20,9 +25,17 @@ internal sealed class SetupForm : Form
 
     public SetupForm()
     {
-        _root = AppDomain.CurrentDomain.BaseDirectory;
+        _exeDir = AppDomain.CurrentDomain.BaseDirectory;
+        _isLocalRepo = File.Exists(Path.Combine(_exeDir, "windows", "setup.ps1"));
+        _installRoot = _isLocalRepo
+            ? _exeDir
+            : Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "DisplayCAL-ColorMunki"
+            );
+
         Text = "DisplayCAL + ColorMunki Smile Setup";
-        ClientSize = new Size(640, 440);
+        ClientSize = new Size(640, 445);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
@@ -43,7 +56,7 @@ internal sealed class SetupForm : Form
 
         var pathLabel = new Label
         {
-            Text = "Install location: " + _root,
+            Text = "Install location: " + _installRoot,
             Location = new Point(16, 42),
             Size = new Size(608, 20)
         };
@@ -66,7 +79,7 @@ internal sealed class SetupForm : Form
 
         _installDriverCb = new CheckBox
         {
-            Text = "Install ColorMunki Smile USB driver after setup (requires Admin)",
+            Text = "Open ColorMunki Smile USB driver manager after setup (requires Admin)",
             Checked = false,
             Location = new Point(18, 116),
             AutoSize = true
@@ -74,7 +87,9 @@ internal sealed class SetupForm : Form
 
         _statusLabel = new Label
         {
-            Text = "Click Install / Repair to configure Python environment, ArgyllCMS 3.5.0, and shortcuts.",
+            Text = _isLocalRepo
+                ? "Click Install / Repair to configure Python environment, ArgyllCMS 3.5.0, and shortcuts."
+                : "Standalone installer: will download DisplayCAL-py3 + ArgyllCMS 3.5.0 and create shortcuts.",
             Location = new Point(16, 146),
             Size = new Size(608, 20)
         };
@@ -89,7 +104,7 @@ internal sealed class SetupForm : Form
         _logBox = new TextBox
         {
             Location = new Point(16, 196),
-            Size = new Size(608, 184),
+            Size = new Size(608, 188),
             Multiline = true,
             ReadOnly = true,
             ScrollBars = ScrollBars.Vertical,
@@ -99,7 +114,7 @@ internal sealed class SetupForm : Form
         _installBtn = new Button
         {
             Text = "Install / Repair",
-            Location = new Point(16, 392),
+            Location = new Point(16, 396),
             Size = new Size(160, 34)
         };
         _installBtn.Click += async (s, e) => await RunSetupAsync();
@@ -107,9 +122,9 @@ internal sealed class SetupForm : Form
         _launchBtn = new Button
         {
             Text = "Launch DisplayCAL",
-            Location = new Point(464, 392),
+            Location = new Point(464, 396),
             Size = new Size(160, 34),
-            Enabled = File.Exists(Path.Combine(_root, ".venv", "Scripts", "pythonw.exe"))
+            Enabled = File.Exists(Path.Combine(_installRoot, ".venv", "Scripts", "pythonw.exe"))
         };
         _launchBtn.Click += (s, e) => LaunchDisplayCal();
 
@@ -133,25 +148,36 @@ internal sealed class SetupForm : Form
 
     private async Task RunSetupAsync()
     {
-        string script = Path.Combine(_root, "windows", "setup.ps1");
-        if (!File.Exists(script))
-        {
-            MessageBox.Show(
-                "windows\\setup.ps1 was not found in " + _root,
-                Text,
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Error
-            );
-            return;
-        }
-
         _installBtn.Enabled = false;
         _launchBtn.Enabled = false;
         _logBox.Clear();
         _statusLabel.Text = "Running setup...";
         _progressBar.Style = ProgressBarStyle.Marquee;
 
-        int exitCode = await Task.Run(() => RunSetupProcess(script));
+        int exitCode = await Task.Run(() =>
+        {
+            if (!_isLocalRepo)
+            {
+                int fetchRc = EnsureRepoInInstallRoot();
+                if (fetchRc != 0)
+                {
+                    return fetchRc;
+                }
+            }
+
+            string script = Path.Combine(_installRoot, "windows", "setup.ps1");
+            if (!File.Exists(script))
+            {
+                AppendLog("Error: windows\\setup.ps1 not found in " + _installRoot);
+                return 1;
+            }
+
+            return RunProcess(
+                "powershell.exe",
+                "-NoProfile -ExecutionPolicy Bypass -File \"" + script + "\" -BuildExes",
+                _installRoot
+            );
+        });
 
         _progressBar.Style = ProgressBarStyle.Blocks;
         _progressBar.Value = exitCode == 0 ? 100 : 0;
@@ -174,14 +200,14 @@ internal sealed class SetupForm : Form
 
         if (_installDriverCb.Checked)
         {
-            string driverExe = Path.Combine(_root, "ColorMunki-Smile-Driver.exe");
+            string driverExe = Path.Combine(_installRoot, "ColorMunki-Smile-Driver.exe");
             if (File.Exists(driverExe))
             {
                 AppendLog("Launching ColorMunki-Smile-Driver.exe...");
                 Process.Start(new ProcessStartInfo
                 {
                     FileName = driverExe,
-                    WorkingDirectory = _root,
+                    WorkingDirectory = _installRoot,
                     UseShellExecute = true
                 });
             }
@@ -192,13 +218,45 @@ internal sealed class SetupForm : Form
         _launchBtn.Enabled = true;
     }
 
-    private int RunSetupProcess(string script)
+    private int EnsureRepoInInstallRoot()
+    {
+        Directory.CreateDirectory(_installRoot);
+        string setupScript = Path.Combine(_installRoot, "windows", "setup.ps1");
+        if (File.Exists(setupScript))
+        {
+            AppendLog("Existing installation found at " + _installRoot);
+            return 0;
+        }
+
+        AppendLog("Downloading Denalgus2/displaycal-py3 into " + _installRoot + " ...");
+        string psCmd =
+            "$ErrorActionPreference='Stop'; " +
+            "if (Get-Command git -ErrorAction SilentlyContinue) { " +
+            "  git clone --depth 1 -b develop '" + RepoGitUrl + "' '" + _installRoot + "'; " +
+            "} else { " +
+            "  $zip = Join-Path $env:TEMP 'displaycal-py3-develop.zip'; " +
+            "  $tmp = Join-Path $env:TEMP 'displaycal-py3-extract'; " +
+            "  if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }; " +
+            "  curl.exe -fSL '" + RepoZipUrl + "' -o $zip; " +
+            "  tar.exe -xf $zip -C $env:TEMP; " +
+            "  $src = Join-Path $env:TEMP 'displaycal-py3-develop'; " +
+            "  Copy-Item -Path (Join-Path $src '*') -Destination '" + _installRoot + "' -Recurse -Force; " +
+            "  Remove-Item $zip -Force; Remove-Item -Recurse -Force $src; " +
+            "}";
+        return RunProcess(
+            "powershell.exe",
+            "-NoProfile -ExecutionPolicy Bypass -Command \"" + psCmd.Replace("\"", "\\\"") + "\"",
+            _exeDir
+        );
+    }
+
+    private int RunProcess(string fileName, string arguments, string workingDir)
     {
         var psi = new ProcessStartInfo
         {
-            FileName = "powershell.exe",
-            Arguments = "-NoProfile -ExecutionPolicy Bypass -File \"" + script + "\"",
-            WorkingDirectory = _root,
+            FileName = fileName,
+            Arguments = arguments,
+            WorkingDirectory = workingDir,
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -219,10 +277,10 @@ internal sealed class SetupForm : Form
 
     private void CreateShortcuts()
     {
-        string displayCalExe = Path.Combine(_root, "DisplayCAL.exe");
-        string driverExe = Path.Combine(_root, "ColorMunki-Smile-Driver.exe");
+        string displayCalExe = Path.Combine(_installRoot, "DisplayCAL.exe");
+        string driverExe = Path.Combine(_installRoot, "ColorMunki-Smile-Driver.exe");
         string iconPath = Path.Combine(
-            _root, "DisplayCAL", "theme", "icons", "DisplayCAL.ico"
+            _installRoot, "DisplayCAL", "theme", "icons", "DisplayCAL.ico"
         );
         if (!File.Exists(iconPath))
         {
@@ -235,7 +293,7 @@ internal sealed class SetupForm : Form
             WriteShortcut(
                 Path.Combine(desktop, "DisplayCAL.lnk"),
                 displayCalExe,
-                _root,
+                _installRoot,
                 iconPath,
                 "DisplayCAL Display Calibration"
             );
@@ -252,7 +310,7 @@ internal sealed class SetupForm : Form
                 WriteShortcut(
                     Path.Combine(menuDir, "DisplayCAL.lnk"),
                     displayCalExe,
-                    _root,
+                    _installRoot,
                     iconPath,
                     "DisplayCAL Display Calibration"
                 );
@@ -262,7 +320,7 @@ internal sealed class SetupForm : Form
                 WriteShortcut(
                     Path.Combine(menuDir, "ColorMunki Smile Driver.lnk"),
                     driverExe,
-                    _root,
+                    _installRoot,
                     iconPath,
                     "Install or check ArgyllCMS ColorMunki Smile USB driver"
                 );
@@ -294,13 +352,13 @@ internal sealed class SetupForm : Form
 
     private void LaunchDisplayCal()
     {
-        string displayCalExe = Path.Combine(_root, "DisplayCAL.exe");
+        string displayCalExe = Path.Combine(_installRoot, "DisplayCAL.exe");
         if (File.Exists(displayCalExe))
         {
             Process.Start(new ProcessStartInfo
             {
                 FileName = displayCalExe,
-                WorkingDirectory = _root,
+                WorkingDirectory = _installRoot,
                 UseShellExecute = true
             });
             Close();
