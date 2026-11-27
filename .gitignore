@@ -24,3 +24,8 @@ cacert.pem
 htmlcov
 main.py
 VERSION
+# Local ArgyllCMS downloads and built Windows helper EXEs
+/argyllcms/
+/DisplayCAL-Setup.exe
+/DisplayCAL.exe
+/ColorMunki-Smile-Driver.exe

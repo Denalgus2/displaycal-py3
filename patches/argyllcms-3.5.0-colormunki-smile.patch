@@ -1,0 +1,20 @@
+--- a/spectro/i1disp.c
++++ b/spectro/i1disp.c
+@@ -1516,7 +1516,7 @@
+ 		p->btype = 1;			/* Eye-One Display 2 */
+ 
+ 	} else if (ver >= 6.0 && ver <= 6.29
+-		&& (vv = 0xff || vv == 'M')) {		// Faulty Smile's have vv = 0xff
++		&& (vv == 0xff || vv == 'M')) {		// Faulty Smile's have vv = 0xff
+ 		/* ColorMunki Create ? */
+ 		/* ColorMunki Smile */
+ 		if (p->btype == 0)		/* Not sure if this is set by Create */
+@@ -2683,7 +2683,7 @@
+ 	if (p->dtype == instI1Disp2)
+ 		p->btype = 1;			/* i1Display2 */
+ 
+-	else if (p->btype == instSmile) {
++	else if (p->dtype == instSmile) {
+ 		p->btype = 2;			/* Smile */
+ 	}
+ 
