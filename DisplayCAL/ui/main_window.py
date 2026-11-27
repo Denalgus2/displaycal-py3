@@ -1449,6 +1449,10 @@ class MainWindow(BaseWindow):
         #: ``update_profile_name_timer``, so placeholders like ``%dns`` and the
         #: date/time ones follow the selected display and the clock.
         self._profile_name_timer = QTimer(self)
+        self._usb_hotplug_timer = QTimer(self)
+        self._usb_hotplug_timer.setSingleShot(True)
+        self._usb_hotplug_timer.setInterval(600)
+        self._usb_hotplug_timer.timeout.connect(self._on_usb_hotplug_debounced)
         self._profile_name_timer.setInterval(1000)
         self._profile_name_timer.timeout.connect(self._on_profile_name_timer)
         self._profile_name_timer.start()
@@ -2785,6 +2789,8 @@ class MainWindow(BaseWindow):
             message_box.critical(self, APPNAME, str(result))
         else:
             self.update_controls()
+            if result:
+                self.detect_displays_and_ports_btn_handler()
 
     def _show_curves_action_handler(self) -> None:
         """Open the calibration curve viewer (Tools menu).
@@ -3165,6 +3171,9 @@ class MainWindow(BaseWindow):
         needs = instrument_setup.resolve_instrument_setup_needs(
             self.worker, self._ccmx_catalog.instruments.values()
         )
+        if needs.instruments_needing_driver:
+            self._install_argyll_instrument_drivers_action_handler(False)
+            return
         if needs.needs_spyder2_enable:
             self._enable_spyder2(recheck=needs.recheck_after_spyder2)
             return
@@ -3174,6 +3183,20 @@ class MainWindow(BaseWindow):
             self._instrument_setup_import_controller = controller
             controller.run()
             return
+        if needs.needs_smile_ccmx_web_check:
+            answer = message_box.question(
+                self,
+                APPNAME,
+                "A ColorMunki Smile is connected with no display-specific "
+                "colorimeter correction matrix (CCMX) installed.\n\n"
+                "Searching the DisplayCAL Colorimeter Corrections Database for "
+                "a matching CCMX can significantly improve accuracy on modern "
+                "LED, IPS, QLED, or OLED displays.\n\n"
+                "Search the online database for your display now?",
+            )
+            if answer == QMessageBox.Yes:
+                self.colorimeter_correction_web_btn_handler()
+                return
         self._show_donation_message_if_needed()
 
     def _on_instrument_setup_import_finished(self) -> None:
@@ -6075,6 +6098,31 @@ class MainWindow(BaseWindow):
         if not pixmap.isNull():
             self.display_lut_link_ctrl.setIcon(pixmap)
 
+    def nativeEvent(self, event_type: object, message: object) -> tuple[bool, int]:
+        """Trigger a debounced instrument refresh on Windows USB hotplug events."""
+        if sys.platform == "win32" and event_type in (
+            b"windows_generic_MSG",
+            "windows_generic_MSG",
+        ):
+            try:
+                import ctypes
+                from ctypes import wintypes
+
+                msg = wintypes.MSG.from_address(int(message))
+                # WM_DEVICECHANGE (0x0219) with DBT_DEVNODES_CHANGED (0x0007),
+                # DBT_DEVICEARRIVAL (0x8000), or DBT_DEVICEREMOVECOMPLETE (0x8004).
+                if msg.message == 0x0219 and msg.wParam in (0x0007, 0x8000, 0x8004):
+                    self._usb_hotplug_timer.start()
+            except Exception:
+                pass
+        return super().nativeEvent(event_type, message)
+
+    def _on_usb_hotplug_debounced(self) -> None:
+        """Re-enumerate displays and instruments after a Windows USB hotplug."""
+        if not self.isVisible() or self.worker.is_working():
+            return
+        self.detect_displays_and_ports_btn_handler()
+
     def detect_displays_and_ports_btn_handler(self) -> None:
         """Re-enumerate displays/instruments and refresh every bound control.
 
@@ -8884,6 +8932,8 @@ class MainWindow(BaseWindow):
         self.update_profile_name()
         if self._check_show_macos_bugs_warning(profile=False) is False:
             return
+        if self._check_show_windows_advanced_color_warning() is False:
+            return
         info = preflight_checks.resolve_fast_matrix_shaper_choice_info()
         if info.show_dialog:
             choice = self._fast_matrix_shaper_choice(info)
@@ -8940,6 +8990,8 @@ class MainWindow(BaseWindow):
         self.update_profile_name()
         if self._check_show_macos_bugs_warning() is False:
             return
+        if self._check_show_windows_advanced_color_warning() is False:
+            return
         if not check_set_argyll_bin():
             return
         if not self._check_overwrite(".cal"):
@@ -8964,6 +9016,8 @@ class MainWindow(BaseWindow):
         """
         self.update_profile_name()
         if self._check_show_macos_bugs_warning(cal=False) is False:
+            return
+        if self._check_show_windows_advanced_color_warning() is False:
             return
         if not check_set_argyll_bin():
             return
@@ -9332,6 +9386,37 @@ class MainWindow(BaseWindow):
             QMessageBox.Cancel,
         )
         return answer == QMessageBox.Ok
+
+    def _check_show_windows_advanced_color_warning(self) -> bool | None:
+        """Warn if Windows HDR/ACM or a USB instrument conflict is active.
+
+        Returns:
+            ``False`` if the user cancelled, else ``None`` (proceed).
+        """
+        warning_info = preflight_checks.get_windows_advanced_color_warning()
+        if warning_info is not None:
+            mode, gdi_name = warning_info
+            answer = message_box.warning(
+                self,
+                APPNAME,
+                preflight_checks.format_windows_advanced_color_warning(mode, gdi_name),
+                QMessageBox.Ok | QMessageBox.Cancel,
+                QMessageBox.Cancel,
+            )
+            if answer == QMessageBox.Cancel:
+                return False
+        usb_conflict = preflight_checks.get_usb_conflict_warning()
+        if usb_conflict is not None:
+            answer = message_box.warning(
+                self,
+                APPNAME,
+                usb_conflict,
+                QMessageBox.Ok | QMessageBox.Cancel,
+                QMessageBox.Cancel,
+            )
+            if answer == QMessageBox.Cancel:
+                return False
+        return None
 
     def _check_show_macos_bugs_warning(
         self, cal: bool = True, profile: bool = True

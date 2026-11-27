@@ -533,6 +533,7 @@ def run_as_admin(
     async_: bool = False,
     wait_for_idle: bool = False,
     show: bool = True,
+    working_dir: str | None = None,
 ) -> dict:
     """Run command with elevated privileges.
 
@@ -545,11 +546,14 @@ def run_as_admin(
         async_ (bool): Whether to run the command asynchronously.
         wait_for_idle (bool): Whether to wait for the process to be idle.
         show (bool): Whether to show the command window.
+        working_dir (str | None): Optional working directory for the process.
 
     Returns:
         dict: A dictionary with hInstApp and hProcess members.
     """
-    return shell_exec(cmd, args, "runas", close_process, async_, wait_for_idle, show)
+    return shell_exec(
+        cmd, args, "runas", close_process, async_, wait_for_idle, show, working_dir
+    )
 
 
 def shell_exec(
@@ -560,6 +564,7 @@ def shell_exec(
     async_: bool = False,
     wait_for_idle: bool = False,
     show: bool = True,
+    working_dir: str | None = None,
 ) -> dict:
     """Run command.
 
@@ -573,6 +578,7 @@ def shell_exec(
         async_ (bool): Whether to run the command asynchronously.
         wait_for_idle (bool): Whether to wait for the process to be idle.
         show (bool): Whether to show the command window.
+        working_dir (str | None): Optional working directory for the process.
 
     Returns:
         dict: A dictionary with hInstApp and hProcess members.
@@ -586,9 +592,16 @@ def shell_exec(
         flags |= SEE_MASK_WAITFORINPUTIDLE
     params = " ".join(quote_args(args))
     show = win32con.SW_SHOWNORMAL if show else win32con.SW_HIDE
-    return win32com_shell.ShellExecuteEx(
-        fMask=flags, lpVerb=operation, lpFile=filename, lpParameters=params, nShow=show
-    )
+    kwargs: dict[str, Any] = {
+        "fMask": flags,
+        "lpVerb": operation,
+        "lpFile": filename,
+        "lpParameters": params,
+        "nShow": show,
+    }
+    if working_dir:
+        kwargs["lpDirectory"] = working_dir
+    return win32com_shell.ShellExecuteEx(**kwargs)
 
 
 def win_ver() -> tuple[str, int, str, str]:
@@ -628,19 +641,19 @@ def win_ver() -> tuple[str, int, str, str]:
     return pname, csd, release, build
 
 
-def is_advanced_color_enabled(gdi_device_name: str) -> bool | None:
-    """Check if Advanced Color (HDR) is enabled for a GDI display device.
+def get_advanced_color_mode(gdi_device_name: str) -> str | None:
+    """Return the Windows Advanced Color mode for a GDI display device.
 
-    Uses the Windows QueryDisplayConfig API to determine whether the named
-    display device has Advanced Color mode active. Returns None if the state
-    cannot be determined (older drivers, pre-Win8.1, or API error).
+    Uses ``QueryDisplayConfig`` (preferring
+    ``DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2`` on Windows 11 22H2+
+    and falling back to ``GET_ADVANCED_COLOR_INFO`` on earlier builds).
 
     Args:
-        gdi_device_name (str): The GDI device name, e.g. '\\\\.\\DISPLAY1'.
+        gdi_device_name: The GDI device name, e.g. ``'\\\\.\\DISPLAY1'``.
 
     Returns:
-        bool | None: True if Advanced Color is enabled, False if not,
-            None if the state could not be determined.
+        ``"SDR"`` for standard SDR, ``"WCG"`` for Windows 11 Automatic Color
+        Management (ACM), ``"HDR"`` for HDR mode, or ``None`` if undetermined.
     """
     if sys.getwindowsversion() < (6, 2):
         return None
@@ -657,6 +670,8 @@ def is_advanced_color_enabled(gdi_device_name: str) -> bool | None:
         CCHDEVICENAME = 32
         ADVANCED_COLOR_ENABLED_BIT = 0x2
         DISPLAYCONFIG_ADVANCED_COLOR_MODE_SDR = 0
+        DISPLAYCONFIG_ADVANCED_COLOR_MODE_WCG = 1
+        DISPLAYCONFIG_ADVANCED_COLOR_MODE_HDR = 2
 
         class _LUID(ctypes.Structure):
             _fields_ = [
@@ -784,12 +799,6 @@ def is_advanced_color_enabled(gdi_device_name: str) -> bool | None:
             if src_name.viewGdiDeviceName.lower() != gdi_name_lower:
                 continue
 
-            # Try the newer GET_ADVANCED_COLOR_INFO_2 API first (Windows 11
-            # 22H2+, build 22621+), which reports the active color mode
-            # directly (issue #627). Both HDR and WCG (Auto Color Management)
-            # are Advanced Color modes, which is what selects the ICMProfileAC
-            # association list, and what the type-9 advancedColorEnabled bit
-            # below also reports.
             adv_color2 = _ADVANCED_COLOR_INFO_2()
             adv_color2.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2
             adv_color2.header.size = ctypes.sizeof(_ADVANCED_COLOR_INFO_2)
@@ -797,9 +806,14 @@ def is_advanced_color_enabled(gdi_device_name: str) -> bool | None:
             adv_color2.header.id = path.targetInfo.id
 
             if user32.DisplayConfigGetDeviceInfo(ctypes.byref(adv_color2)) == 0:
-                return (
-                    adv_color2.activeColorMode != DISPLAYCONFIG_ADVANCED_COLOR_MODE_SDR
-                )
+                mode_val = adv_color2.activeColorMode
+                if mode_val == DISPLAYCONFIG_ADVANCED_COLOR_MODE_SDR:
+                    return "SDR"
+                if mode_val == DISPLAYCONFIG_ADVANCED_COLOR_MODE_WCG:
+                    return "WCG"
+                if mode_val == DISPLAYCONFIG_ADVANCED_COLOR_MODE_HDR:
+                    return "HDR"
+                return "HDR"
 
             # Fall back to the older type-9 API (pre-Win11 22H2).
             adv_color = _ADVANCED_COLOR_INFO()
@@ -811,12 +825,30 @@ def is_advanced_color_enabled(gdi_device_name: str) -> bool | None:
             if user32.DisplayConfigGetDeviceInfo(ctypes.byref(adv_color)) != 0:
                 return None
 
-            return bool(adv_color.value & ADVANCED_COLOR_ENABLED_BIT)
+            return (
+                "HDR" if bool(adv_color.value & ADVANCED_COLOR_ENABLED_BIT) else "SDR"
+            )
 
         return None
 
     except Exception:
         return None
+
+
+def is_advanced_color_enabled(gdi_device_name: str) -> bool | None:
+    """Check if Advanced Color (HDR or Windows 11 ACM) is enabled for a display.
+
+    Args:
+        gdi_device_name (str): The GDI device name, e.g. '\\\\.\\DISPLAY1'.
+
+    Returns:
+        bool | None: True if Advanced Color is enabled, False if SDR,
+            None if the state could not be determined.
+    """
+    mode = get_advanced_color_mode(gdi_device_name)
+    if mode is None:
+        return None
+    return mode != "SDR"
 
 
 def get_gdi_device_name_for_devicekey(devicekey: str) -> str | None:

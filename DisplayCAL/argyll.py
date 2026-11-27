@@ -17,6 +17,7 @@ import time
 import urllib.error
 import urllib.request
 from functools import cache
+from pathlib import Path
 from typing import TYPE_CHECKING, Callable, overload
 
 # Local Imports
@@ -377,6 +378,81 @@ def check_set_argyll_bin(paths: None | list[str] = None) -> bool:
     return set_argyll_bin()
 
 
+def _safe_version_sort_key(version_str: str) -> tuple[tuple[int, int | str], ...]:
+    """Return a type-safe sort key for mixed int/str Argyll version components."""
+    return tuple(
+        (1, part) if isinstance(part, int) else (0, str(part))
+        for part in parse_argyll_version_string(version_str)
+    )
+
+
+def _versioned_argyll_bins(base_dir: Path) -> list[str]:
+    """Return ``Argyll_V*/bin`` directories under ``base_dir`` sorted newest first."""
+    try:
+        if not base_dir.is_dir():
+            return []
+        entries = list(base_dir.iterdir())
+    except OSError:
+        return []
+    candidates: list[tuple[tuple[tuple[int, int | str], ...], str]] = []
+    for entry in entries:
+        try:
+            if not entry.is_dir():
+                continue
+            if not (
+                entry.name.startswith("Argyll_V") or entry.name.startswith("Argyll")
+            ):
+                continue
+            bin_dir = entry / "bin"
+            if not bin_dir.is_dir():
+                continue
+        except OSError:
+            continue
+        version_str = entry.name.removeprefix("Argyll_V").removeprefix("Argyll")
+        candidates.append((_safe_version_sort_key(version_str), str(bin_dir)))
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return [bin_dir for _, bin_dir in candidates]
+
+
+def get_local_argyll_bin() -> None | str:
+    """Return an auto-discovered local or workspace ArgyllCMS ``bin`` directory."""
+    candidates: list[str] = []
+
+    env_dir = os.environ.get("ARGYLL_DIR", "").strip()
+    if env_dir:
+        norm_env = env_dir.rstrip(os.path.sep)
+        candidates.extend([norm_env, os.path.join(norm_env, "bin")])
+
+    repo_parent = Path(__file__).resolve().parents[2]
+    for root in (repo_parent / "argyllcms", Path.cwd() / "argyllcms"):
+        candidates.extend(_versioned_argyll_bins(root))
+
+    candidates.extend(
+        _versioned_argyll_bins(Path(config.DATA_HOME) / "dl")
+    )
+
+    if sys.platform == "win32":
+        win_roots = [
+            Path("C:/"),
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")),
+            Path(os.environ.get("LOCALAPPDATA", "")),
+        ]
+        for win_root in win_roots:
+            if str(win_root):
+                candidates.extend(_versioned_argyll_bins(win_root))
+
+    seen: set[str] = set()
+    for candidate in candidates:
+        norm_candidate = os.path.normpath(candidate)
+        key = os.path.normcase(norm_candidate)
+        if key in seen:
+            continue
+        seen.add(key)
+        if os.path.isdir(norm_candidate) and check_argyll_bin([norm_candidate]):
+            return norm_candidate
+    return None
+
+
 def validate_search_paths(paths: None | list[str] = None) -> list[str]:
     """Validate the paths to look for Argyll utilities.
 
@@ -393,6 +469,9 @@ def validate_search_paths(paths: None | list[str] = None) -> list[str]:
             with contextlib.suppress(ValueError):
                 paths.remove(argyll_dir)
             paths = [argyll_dir, *paths]
+        elif not os.environ.get("DISPLAYCAL_NO_LOCAL_ARGYLL"):
+            if (local_bin := get_local_argyll_bin()) and local_bin not in paths:
+                paths = [*paths, local_bin]
     return paths
 
 

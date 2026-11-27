@@ -50,13 +50,18 @@ programs. Here is the installation procedure:
 
    ![image](../screenshots/Python_3.9_Installation_Windows.jpg)
 
-2- Download and install Visual Studio Build Tools:
+2- Visual Studio Build Tools (only needed if building from source on architectures without prebuilt wheels):
 
-   Download from https://visualstudio.microsoft.com/visual-cpp-build-tools/
+   On standard 64-bit (`win_amd64`) Windows with Python 3.11–3.14, all dependencies ship prebuilt PyPI wheels, so Visual Studio Build Tools are usually **not** required. If `pip` ever falls back to compiling a package, install [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with "Desktop development with C++".
 
-   Select "Desktop development with C++" only:
+ColorMunki Smile Driver Setup (Windows)
+---------------------------------------
 
-   ![image](../screenshots/Visual_Studio_Build_Tools.jpg)
+The **X-Rite ColorMunki Smile** (`USB\VID_0765&PID_6003`) requires the ArgyllCMS `libusb0` driver instead of the OEM X-Rite driver.
+
+1. Connect the ColorMunki Smile via USB.
+2. In DisplayCAL, open **Tools -> Instrument -> Install ArgyllCMS instrument drivers...** (DisplayCAL will also prompt automatically at startup when it detects a connected ColorMunki Smile without the `libusb0` driver), or run `install-colormunki-smile-driver.bat` from the workspace root.
+3. Make sure no X-Rite background services (such as X-Rite Device Services) are holding the device open. If Windows blocks driver installation on a strict UEFI/Secure Boot setup, follow the Driver Signature Enforcement prompt or use `pnputil /add-driver <ArgyllCMS>\usb\ArgyllCMS.inf /install`.
 
 3- Create and activate a virtual environment:
 
@@ -105,13 +110,18 @@ Windows follow these steps:
 
    ![image](../screenshots/Python_3.9_Installation_Windows.jpg)
 
-2- Download and install Visual Studio Build Tools:
+2- Visual Studio Build Tools (only needed if building from source on architectures without prebuilt wheels):
 
-   Download from https://visualstudio.microsoft.com/visual-cpp-build-tools/
+   On standard 64-bit (`win_amd64`) Windows with Python 3.11–3.14, all dependencies ship prebuilt PyPI wheels, so Visual Studio Build Tools are usually **not** required. If `pip` ever falls back to compiling a package, install [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with "Desktop development with C++".
 
-   Select "Desktop development with C++" only:
+ColorMunki Smile Driver Setup (Windows)
+---------------------------------------
 
-   ![image](../screenshots/Visual_Studio_Build_Tools.jpg)
+The **X-Rite ColorMunki Smile** (`USB\VID_0765&PID_6003`) requires the ArgyllCMS `libusb0` driver instead of the OEM X-Rite driver.
+
+1. Connect the ColorMunki Smile via USB.
+2. In DisplayCAL, open **Tools -> Instrument -> Install ArgyllCMS instrument drivers...** (DisplayCAL will also prompt automatically at startup when it detects a connected ColorMunki Smile without the `libusb0` driver), or run `install-colormunki-smile-driver.bat` from the workspace root.
+3. Make sure no X-Rite background services (such as X-Rite Device Services) are holding the device open. If Windows blocks driver installation on a strict UEFI/Secure Boot setup, follow the Driver Signature Enforcement prompt or use `pnputil /add-driver <ArgyllCMS>\usb\ArgyllCMS.inf /install`.
 
 3- Download and install Git:
 

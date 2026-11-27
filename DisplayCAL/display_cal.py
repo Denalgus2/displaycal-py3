@@ -5715,6 +5715,43 @@ class MainFrame(ReportFrame, BaseFrame, LUT3DMixin):
         if freeze:
             self.panel.Thaw()
 
+    def check_show_windows_advanced_color_warning(self) -> bool | None:
+        """Warn if Windows HDR/ACM or a USB instrument conflict is active.
+
+        Returns:
+            ``False`` if the user cancelled, else ``None`` (proceed).
+        """
+        warning_info = preflight_checks.get_windows_advanced_color_warning()
+        if warning_info is not None:
+            mode, gdi_name = warning_info
+            dlg = ConfirmDialog(
+                self,
+                msg=preflight_checks.format_windows_advanced_color_warning(
+                    mode, gdi_name
+                ),
+                ok=lang.getstr("continue"),
+                cancel=lang.getstr("cancel"),
+                bitmap=get_icon(32, "dialog-warning"),
+            )
+            result = dlg.ShowModal()
+            dlg.Destroy()
+            if result != wx.ID_OK:
+                return False
+        usb_conflict = preflight_checks.get_usb_conflict_warning()
+        if usb_conflict is not None:
+            dlg = ConfirmDialog(
+                self,
+                msg=usb_conflict,
+                ok=lang.getstr("continue"),
+                cancel=lang.getstr("cancel"),
+                bitmap=get_icon(32, "dialog-warning"),
+            )
+            result = dlg.ShowModal()
+            dlg.Destroy()
+            if result != wx.ID_OK:
+                return False
+        return None
+
     def check_show_macos_bugs_warning(
         self, cal: bool = True, profile: bool = True
     ) -> None:
@@ -10630,6 +10667,8 @@ class MainFrame(ReportFrame, BaseFrame, LUT3DMixin):
             self.focus_handler(event)
         if self.check_show_macos_bugs_warning(profile=False) is False:
             return
+        if self.check_show_windows_advanced_color_warning() is False:
+            return
         if (
             not isinstance(event, CustomEvent)
             and not getcfg("profile.update")
@@ -11456,6 +11495,8 @@ class MainFrame(ReportFrame, BaseFrame, LUT3DMixin):
             self.focus_handler(event)
         if self.check_show_macos_bugs_warning() is False:
             return
+        if self.check_show_windows_advanced_color_warning() is False:
+            return
         if (
             check_set_argyll_bin()
             and self.check_overwrite(".cal")
@@ -11906,6 +11947,8 @@ class MainFrame(ReportFrame, BaseFrame, LUT3DMixin):
         if sys.platform == "darwin" or DEBUG:
             self.focus_handler(event)
         if self.check_show_macos_bugs_warning(cal=False) is False:
+            return
+        if self.check_show_windows_advanced_color_warning() is False:
             return
         if (
             check_set_argyll_bin()
@@ -19023,9 +19066,19 @@ class MainFrame(ReportFrame, BaseFrame, LUT3DMixin):
             or get_dialogs()
         ):
             return
+        if sys.platform == "win32" and not self.worker.instruments:
+            from DisplayCAL.usb_drivers import find_instruments_needing_driver
+
+            if needing := find_instruments_needing_driver():
+                names = ", ".join(dict.fromkeys(inst.name for inst in needing))
+                print(
+                    f"Connected instrument(s) need ArgyllCMS USB driver: {names}"
+                )
+                self.install_argyll_instrument_drivers()
+                return
         if getcfg("colorimeter_correction_matrix_file") in ("AUTO:", ""):
             # Check for applicable corrections
-            ccmx_instruments = iter(self.ccmx_instruments.values())
+            ccmx_instruments = list(self.ccmx_instruments.values())
             i1d3 = (
                 "i1 DisplayPro, ColorMunki Display" in self.worker.instruments
                 and "" not in ccmx_instruments
@@ -19045,10 +19098,15 @@ class MainFrame(ReportFrame, BaseFrame, LUT3DMixin):
                     and "Spyder3" not in ccmx_instruments
                 )
             )
+            smile_needs_ccmx = (
+                "ColorMunki Smile" in self.worker.instruments
+                and "ColorMunki Smile" not in ccmx_instruments
+            )
         else:
             # Already using a suitable correction
             i1d3 = False
             icd = False
+            smile_needs_ccmx = False
         spyd2 = (
             "Spyder2" in self.worker.instruments
             and not self.worker.spyder2_firmware_exists()
@@ -19068,6 +19126,26 @@ class MainFrame(ReportFrame, BaseFrame, LUT3DMixin):
             result = self.import_colorimeter_corrections_handler(
                 True, callafter=callafter, callafter_args=callafter_args
             )
+        if not result and smile_needs_ccmx:
+            dlg = ConfirmDialog(
+                self,
+                msg=(
+                    "A ColorMunki Smile is connected with no display-specific "
+                    "colorimeter correction matrix (CCMX) installed.\n\n"
+                    "Searching the DisplayCAL Colorimeter Corrections Database "
+                    "for a matching CCMX can significantly improve accuracy on "
+                    "modern LED, IPS, QLED, or OLED displays.\n\n"
+                    "Search the online database for your display now?"
+                ),
+                ok=lang.getstr("yes"),
+                cancel=lang.getstr("no"),
+                bitmap=get_icon(32, "dialog-information"),
+            )
+            answer = dlg.ShowModal()
+            dlg.Destroy()
+            if answer == wx.ID_OK:
+                self.colorimeter_correction_web_handler(None)
+                return
         if not result and callafter:
             callafter(*callafter_args)
 

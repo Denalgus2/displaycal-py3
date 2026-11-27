@@ -67,6 +67,7 @@ if sys.platform == "win32":
     import win32api
     import win32con
     import win32event
+    import win32process
     import winerror
     from win32com.shell import shell as win32com_shell
 
@@ -77,6 +78,7 @@ from DisplayCAL.argyll import (
     check_argyll_bin,
     check_set_argyll_bin,
     get_argyll_instrument_config,
+    get_argyll_latest_version,
     get_argyll_util,
     get_argyll_utilname,
     get_argyll_version_string,
@@ -8420,15 +8422,33 @@ BEGIN_DATA
                             and sys.platform == "win32"
                             and sys.getwindowsversion() >= (6,)
                         ):
-                            p = run_as_admin(cmd, args, close_process=False, show=False)
-                            while not self.subprocess_abort:
-                                # Wait for subprocess to exit
-                                self.retcode = win32event.WaitForSingleObject(
-                                    p["hProcess"], 50
-                                )
-                                if not self.retcode:
-                                    break
-                            p["hProcess"].Close()
+                            p = run_as_admin(
+                                cmd,
+                                args,
+                                close_process=False,
+                                show=False,
+                                working_dir=working_dir if isinstance(working_dir, str) else None,
+                            )
+                            aborted = False
+                            try:
+                                while True:
+                                    if self.subprocess_abort:
+                                        aborted = True
+                                        break
+                                    # Wait for subprocess to exit
+                                    wait_rc = win32event.WaitForSingleObject(
+                                        p["hProcess"], 50
+                                    )
+                                    if wait_rc == win32event.WAIT_OBJECT_0:
+                                        break
+                                if aborted:
+                                    self.retcode = -1
+                                else:
+                                    self.retcode = win32process.GetExitCodeProcess(
+                                        p["hProcess"]
+                                    )
+                            finally:
+                                p["hProcess"].Close()
                             return self.retcode == 0
                         self.subprocess = sp.Popen(
                             cmdline,
@@ -11081,10 +11101,22 @@ BEGIN_DATA
                 installing or uninstalling the drivers.
 
         Returns:
-            Error, Info, or None: Returns an Error if something went wrong,
-                Info if the operation was successful, or None if no drivers
-                were installed or uninstalled.
+            Error, bool, or None: Returns an Error if something went wrong,
+                True if the operation was successful, or None if cancelled/nothing
+                to do.
         """
+        from DisplayCAL.update_check import resolve_argyll_download_url
+        from DisplayCAL.usb_drivers import (
+            build_driver_install_args,
+            detect_connected_non_hid_instruments,
+            find_argyll_usb_dir,
+            find_argyll_usb_installer,
+            find_argyll_usb_uninstaller,
+            get_non_hid_instrument_usb_ids,
+            inf_supports_usb_id,
+            parse_pnputil_argyll_oem_infs,
+        )
+
         winxp = sys.getwindowsversion() < (6,)
         if launch_devman:
             if winxp:
@@ -11102,12 +11134,34 @@ BEGIN_DATA
                 shell=winxp,
                 working_dir=False,
             )
+
+        argyll_bin_dir = getattr(self, "argyll_bin_dir", None)
+        usb_dir = find_argyll_usb_dir(argyll_bin_dir, self.argyll_version_string)
+
         if uninstall:
             if not winxp:
                 # Windows Vista and newer
+                uninstalled = False
+                had_failure = False
+                uninstaller = find_argyll_usb_uninstaller(usb_dir)
+                if uninstaller:
+                    uninst_res = self.exec_cmd(
+                        uninstaller,
+                        ["-v", "2"],
+                        capture_output=True,
+                        skip_scripts=True,
+                        asroot=True,
+                        working_dir=usb_dir,
+                    )
+                    if isinstance(uninst_res, Exception):
+                        return uninst_res
+                    if uninst_res:
+                        uninstalled = True
                 with win64_disable_file_system_redirection():
                     pnputil = which("PnPutil.exe")
                     if not pnputil:
+                        if uninstalled:
+                            return True
                         return Error(lang.getstr("file.missing", "PnPutil.exe"))
                     result = self.exec_cmd(
                         pnputil,
@@ -11117,189 +11171,176 @@ BEGIN_DATA
                         silent=True,
                         skip_scripts=True,
                     )
-                    if not result:
-                        return Error(
-                            lang.getstr("argyll.instrument.drivers.uninstall.failure")
-                        )
                     if isinstance(result, Exception):
                         return result
-                    output = universal_newlines("".join(self.output))
-                    for entry in output.split("\n\n"):
-                        entry = [
-                            line.split(":", 1)[-1].strip() for line in entry.split("\n")
-                        ]
-                        for value in entry:
-                            if value == "ArgyllCMS":
-                                result = self.exec_cmd(
-                                    pnputil,
-                                    ["-f", "-d", entry[0]],
-                                    capture_output=True,
-                                    skip_scripts=True,
-                                    asroot=True,
-                                )
-            else:
-                # Windows XP
-                # Uninstallation not supported
-                pass
-        else:
-            # Install driver using modified 'zadic' command line tool from
-            # https://github.com/fhoech/libwdi
-
-            result = None
-
-            # Get Argyll version
-            argyll_version_string = self.argyll_version_string
-            if argyll_version_string == "0.0.0":
-                # Download version info
-                resp = http_request(
-                    None,
-                    DOMAIN,
-                    "GET",
-                    "/Argyll/VERSION",
-                    failure_msg=lang.getstr("update_check.fail"),
-                    silent=True,
-                )
-                if resp:
-                    argyll_version_string = resp.read().strip()
-
-            installer_basename = "ArgyllCMS_install_USB.exe"
-            download_dir = os.path.join(config.DATA_HOME, "dl")
-            installer = os.path.join(
-                download_dir,
-                f"Argyll_V{argyll_version_string}",
-                "usb",
-                installer_basename,
-            )
-            if not os.path.isfile(installer):
-                # Update installer_basename to the one that is used in DisplayCAL.net
-                installer_basename = (
-                    f"Argyll_V{argyll_version_string}_USB_driver_installer.exe"
-                )
-                installer_zip = self.download(
-                    f"https://{DOMAIN}/Argyll/{installer_basename}.zip"
-                )
-                if isinstance(installer_zip, Exception):
-                    return installer_zip
-                if not installer_zip:
-                    # Cancelled
-                    return None
-
-                installer = os.path.splitext(installer_zip)[0]
-                # Open installer ZIP archive
-                try:
-                    with zipfile.ZipFile(installer_zip) as z:
-                        # Extract installer if it does not exist or if the existing
-                        # file is different from the one in the archive
-                        if os.path.isfile(installer):
-                            with open(installer, "rb") as f:
-                                crc = zlib.crc32(f.read())
-                        else:
-                            crc = None
-                        if (
-                            not os.path.isfile(installer)
-                            or crc != z.getinfo(installer_basename).CRC
-                        ):
-                            z.extract(
-                                installer_basename, os.path.dirname(installer_zip)
-                            )
-                except Exception as exception:
-                    return exception
-
-            # Get supported instruments USB device IDs
-            usb_ids = {}
-            for instrument_name in all_instruments:
-                instrument = all_instruments[instrument_name]
-                if instrument.get("usb_ids"):
-                    for entry in instrument.get("usb_ids"):
-                        usb_id = (entry["vid"], entry["pid"])
-                        if entry.get("hid"):
-                            # Skip HID devices
-                            continue
-                        usb_ids[usb_id] = usb_ids.get(usb_id, [instrument_name])
-                        usb_ids[usb_id].append(instrument_name)
-
-            # Check connected USB devices for supported instruments
-            not_main_thread = current_thread() != main_thread()
-            if not_main_thread:
-                # If running in a thread, need to call pythoncom.CoInitialize
-                pythoncom.CoInitialize()
-            try:
-                if not wmi:
-                    raise NotImplementedError("WMI not available")
-                wmi_connection = wmi.WMI()
-                query = "Select * From Win32_USBControllerDevice"
-                for item in wmi_connection.query(query):
-                    try:
-                        device_id = item.Dependent.DeviceID
-                    except wmi.x_wmi as exception:
-                        self.log(exception)
-                        continue
-                    for usb_id in usb_ids:
-                        instrument_names = usb_ids[usb_id]
-                        hardware_id = r"USB\VID_{:04X}&PID_{:04X}".format(*usb_id)
-                        if device_id.startswith(hardware_id):
-                            # Found supported instrument
-                            try:
-                                self.log(item.Dependent.Caption)
-                            except wmi.x_wmi:
-                                self.log(", ".join(instrument_names))
-                            # Install driver for specific device
-                            result = self.exec_cmd(
-                                installer,
-                                [
-                                    "--noprompt",
-                                    "--usealldevices",
-                                    "--vid",
-                                    hex(usb_id[0]),
-                                    "--pid",
-                                    hex(usb_id[1]),
-                                ],
+                    if result:
+                        output = universal_newlines("\n".join(self.output))
+                        for oem_inf in parse_pnputil_argyll_oem_infs(output):
+                            del_res = self.exec_cmd(
+                                pnputil,
+                                ["-f", "-d", oem_inf],
                                 capture_output=True,
                                 skip_scripts=True,
                                 asroot=True,
                             )
-                            output = universal_newlines("".join(self.output))
-                            if isinstance(result, Exception):
-                                return result
-                            if not result or "Failed to install driver" in output:
-                                return Error(
-                                    lang.getstr(
-                                        "argyll.instrument.drivers.install.failure"
-                                    )
-                                )
-            except Exception as exception:
-                self.log(exception)
-            finally:
-                if not_main_thread:
-                    # If running in a thread, need to call pythoncom.CoUninitialize
-                    pythoncom.CoUninitialize()
+                            if isinstance(del_res, Exception):
+                                return del_res
+                            if del_res:
+                                uninstalled = True
+                            else:
+                                had_failure = True
+                if had_failure and not uninstalled:
+                    return Error(
+                        lang.getstr("argyll.instrument.drivers.uninstall.failure")
+                    )
+                return True if uninstalled else None
+            # Windows XP: uninstallation not supported
+            return None
 
-            if not result:
-                # No matching device found. Install driver anyway, doesn't
-                # matter for which specific device as the .inf contains entries
-                # for all supported ones, thus instruments that are connected
-                # later should be recognized
-                usb_id, instrument_names = usb_ids.popitem()
+        result = None
+
+        # Resolve Argyll version without hitting defunct legacy endpoints.
+        argyll_version_string = self.argyll_version_string
+        if argyll_version_string == "0.0.0":
+            detected_ver = get_argyll_version_string("dispcal", silent=True)
+            if detected_ver and detected_ver != "0.0.0":
+                argyll_version_string = detected_ver
+            else:
+                argyll_version_string = get_argyll_latest_version()
+
+        installer, installer_kind = find_argyll_usb_installer(usb_dir)
+        if not installer:
+            # Download official ArgyllCMS archive (includes usb/ArgyllCMS_install_USB.exe & .inf)
+            url = resolve_argyll_download_url(
+                argyll_version_string, getcfg("argyll.domain")
+            )
+            archive_path = self.download(url)
+            if isinstance(archive_path, Exception):
+                return archive_path
+            if not archive_path:
+                return None
+            extracted = self.extract_archive(archive_path)
+            if isinstance(extracted, Exception):
+                return extracted
+            if extracted and not getcfg("argyll.dir"):
+                extracted_bin = os.path.join(extracted[0], "bin")
+                if os.path.isdir(extracted_bin):
+                    setcfg("argyll.dir", extracted_bin)
+                    writecfg()
+            usb_dir = find_argyll_usb_dir(argyll_bin_dir, argyll_version_string)
+            installer, installer_kind = find_argyll_usb_installer(usb_dir)
+
+        if not installer or not usb_dir:
+            return Error(lang.getstr("argyll.instrument.drivers.install.failure"))
+
+        connected = detect_connected_non_hid_instruments()
+        for inst in connected:
+            state = "needs driver" if inst.needs_driver else f"driver={inst.service}"
+            self.log(f"{inst.name} ({inst.device_id}) [{state}]")
+
+        inf_path = os.path.join(usb_dir, "ArgyllCMS.inf")
+        if installer_kind == "libwdi":
+            if os.path.isfile(inf_path) and not inf_supports_usb_id(
+                inf_path, 0x0765, 0x6003
+            ):
+                self.log(
+                    "Warning: ArgyllCMS.inf does not list ColorMunki Smile "
+                    "(USB\\VID_0765&PID_6003)"
+                )
+            args = build_driver_install_args(installer, "libwdi")
+            result = self.exec_cmd(
+                installer,
+                args,
+                capture_output=True,
+                skip_scripts=True,
+                asroot=True,
+                working_dir=usb_dir,
+            )
+            if isinstance(result, Exception):
+                return result
+            output = universal_newlines("".join(self.output))
+            if not result or "Failed to install driver" in output:
+                # Fallback to pnputil /add-driver <inf> /install
+                if os.path.isfile(inf_path):
+                    with win64_disable_file_system_redirection():
+                        pnputil = which("PnPutil.exe")
+                        if pnputil:
+                            pnp_res = self.exec_cmd(
+                                pnputil,
+                                ["/add-driver", inf_path, "/install"],
+                                capture_output=True,
+                                skip_scripts=True,
+                                asroot=True,
+                                working_dir=usb_dir,
+                            )
+                            if isinstance(pnp_res, Exception):
+                                return pnp_res
+                            if pnp_res or self.retcode == 3010:
+                                return True
+                return Error(
+                    lang.getstr("argyll.instrument.drivers.install.failure")
+                    + "\n\n"
+                    + lang.getstr("argyll.instrument.drivers.install.restart")
+                )
+            return True
+
+        if installer_kind == "inf":
+            with win64_disable_file_system_redirection():
+                pnputil = which("PnPutil.exe")
+                if not pnputil:
+                    return Error(lang.getstr("file.missing", "PnPutil.exe"))
                 result = self.exec_cmd(
-                    installer,
-                    [
-                        "--noprompt",
-                        "--vid",
-                        hex(usb_id[0]),
-                        "--pid",
-                        hex(usb_id[1]),
-                        "--create",
-                        f"{instrument_names[-1]} (Argyll)",
-                    ],
+                    pnputil,
+                    ["/add-driver", installer, "/install"],
                     capture_output=True,
                     skip_scripts=True,
                     asroot=True,
+                    working_dir=usb_dir,
                 )
-                output = universal_newlines("".join(self.output))
-                if not result or "Failed to install driver" in output:
+                if isinstance(result, Exception):
+                    return result
+                if not result and self.retcode != 3010:
                     return Error(
                         lang.getstr("argyll.instrument.drivers.install.failure")
+                        + "\n\n"
+                        + lang.getstr("argyll.instrument.drivers.install.restart")
                     )
+                return True
+
+        # Legacy zadic fallback path
+        usb_ids = get_non_hid_instrument_usb_ids()
+        for inst in connected:
+            usb_id = (inst.vid, inst.pid)
+            result = self.exec_cmd(
+                installer,
+                build_driver_install_args(installer, "legacy", usb_id=usb_id),
+                capture_output=True,
+                skip_scripts=True,
+                asroot=True,
+            )
+            output = universal_newlines("".join(self.output))
+            if isinstance(result, Exception):
+                return result
+            if not result or "Failed to install driver" in output:
+                return Error(lang.getstr("argyll.instrument.drivers.install.failure"))
+
+        if not result and usb_ids:
+            usb_id, instrument_names = usb_ids.popitem()
+            result = self.exec_cmd(
+                installer,
+                build_driver_install_args(
+                    installer,
+                    "legacy",
+                    usb_id=usb_id,
+                    create_name=f"{instrument_names[-1]} (Argyll)",
+                ),
+                capture_output=True,
+                skip_scripts=True,
+                asroot=True,
+            )
+            output = universal_newlines("".join(self.output))
+            if not result or "Failed to install driver" in output:
+                return Error(lang.getstr("argyll.instrument.drivers.install.failure"))
 
         return result
 

@@ -22,13 +22,19 @@ to re-run ``check_instrument_setup`` once enabling finishes).
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import sys
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from DisplayCAL.config import getcfg, setcfg
 from DisplayCAL.meta import VERSION_STRING, VERSION_TUPLE
+from DisplayCAL.usb_drivers import find_instruments_needing_driver
 from DisplayCAL.util_list import intlist
-from DisplayCAL.worker import Worker
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from DisplayCAL.worker import Worker
 
 
 @dataclass
@@ -38,6 +44,8 @@ class InstrumentSetupNeeds:
     needs_spyder2_enable: bool
     needs_correction_import: bool
     recheck_after_spyder2: bool
+    instruments_needing_driver: tuple[str, ...] = ()
+    needs_smile_ccmx_web_check: bool = False
 
 
 def resolve_instrument_setup_needs(
@@ -52,6 +60,13 @@ def resolve_instrument_setup_needs(
             .values()`` on the Qt side, ``MainFrame.ccmx_instruments.values()``
             on the wx side).
     """
+    instruments_needing_driver: tuple[str, ...] = ()
+    if sys.platform == "win32" and not worker.instruments:
+        needing = find_instruments_needing_driver()
+        if needing:
+            instruments_needing_driver = tuple(
+                dict.fromkeys(inst.name for inst in needing)
+            )
     ccmx_instruments = list(ccmx_instruments)
     if getcfg("colorimeter_correction_matrix_file") in ("AUTO:", ""):
         i1d3 = (
@@ -67,9 +82,14 @@ def resolve_instrument_setup_needs(
             or ("Spyder2" in worker.instruments and "Spyder2" not in ccmx_instruments)
             or ("Spyder3" in worker.instruments and "Spyder3" not in ccmx_instruments)
         )
+        smile_needs_ccmx = (
+            "ColorMunki Smile" in worker.instruments
+            and "ColorMunki Smile" not in ccmx_instruments
+        )
     else:
         i1d3 = False
         icd = False
+        smile_needs_ccmx = False
     spyd2 = "Spyder2" in worker.instruments and not worker.spyder2_firmware_exists()
     spyd4 = (
         "Spyder4" in worker.instruments or "Spyder5" in worker.instruments
@@ -79,6 +99,10 @@ def resolve_instrument_setup_needs(
         needs_spyder2_enable=spyd2,
         needs_correction_import=not spyd2 and other_imports_pending,
         recheck_after_spyder2=other_imports_pending,
+        instruments_needing_driver=instruments_needing_driver,
+        needs_smile_ccmx_web_check=not spyd2
+        and not other_imports_pending
+        and smile_needs_ccmx,
     )
 
 

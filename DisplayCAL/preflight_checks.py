@@ -71,6 +71,114 @@ def should_warn_profile_bugs() -> bool:
     )
 
 
+def get_windows_advanced_color_warning(
+    display_no: int | None = None,
+) -> tuple[str, str] | None:
+    """Return ``(mode, gdi_device_name)`` if Windows HDR or ACM is active.
+
+    Windows HDR and Windows 11 Automatic Color Management (ACM / WCG) alter the
+    desktop compositor color pipeline and can distort SDR VCGT calibration and
+    profiling measurements. This read-only check lets the UI warn the user
+    before measurement begins without altering any calibration settings.
+
+    Args:
+        display_no: Zero-based real display index, or ``None`` to use the
+            currently configured ``display.number`` (1-based).
+
+    Returns:
+        tuple[str, str] | None: ``("HDR" | "WCG", gdi_device_name)`` when
+        Advanced Color is active on the target display, else ``None``.
+    """
+    if sys.platform != "win32" or config.is_uncalibratable_display():
+        return None
+    try:
+        from DisplayCAL import util_win
+
+        idx = (getcfg("display.number") - 1) if display_no is None else display_no
+        monitors = util_win.get_real_display_devices_info()
+        if idx < 0 or idx >= len(monitors):
+            return None
+        gdi_name = monitors[idx].get("Device")
+        if not gdi_name:
+            return None
+        mode = util_win.get_advanced_color_mode(gdi_name)
+    except Exception:
+        return None
+    if mode in ("HDR", "WCG"):
+        return mode, gdi_name
+    return None
+
+
+def format_windows_advanced_color_warning(mode: str, gdi_device_name: str) -> str:
+    """Format a clear pre-flight warning for Windows HDR or ACM mode.
+
+    Args:
+        mode: ``"HDR"`` or ``"WCG"``.
+        gdi_device_name: Windows GDI display device name.
+
+    Returns:
+        str: Human-readable warning text.
+    """
+    mode_label = (
+        "Windows HDR"
+        if mode == "HDR"
+        else "Windows 11 Automatic Color Management (ACM)"
+    )
+    return (
+        f"{mode_label} is currently enabled on {gdi_device_name}.\n\n"
+        "Calibrating or profiling an SDR target while HDR or Automatic Color "
+        "Management is active can cause clipped highlights, inaccurate white "
+        "point, or double color management.\n\n"
+        "Recommended: Click Cancel, disable HDR / 'Automatically manage color "
+        "for apps' in Windows Settings > System > Display, and try again.\n\n"
+        "Do you want to continue anyway?"
+    )
+
+
+def get_usb_conflict_warning() -> str | None:
+    """Return a pre-flight warning if a service or process may lock the meter.
+
+    Checks for running X-Rite background services (such as X-Rite Device
+    Services / XRD) and stale ArgyllCMS measurement processes
+    (``dispcal.exe``, ``dispread.exe``, ``spotread.exe``). Read-only check;
+    never stops services or kills processes automatically.
+
+    Returns:
+        str | None: Warning message if any conflict is found, else ``None``.
+    """
+    if sys.platform != "win32":
+        return None
+    from DisplayCAL.usb_drivers import (
+        find_conflicting_usb_services,
+        find_stale_argyll_processes,
+    )
+
+    services = find_conflicting_usb_services()
+    processes = find_stale_argyll_processes()
+    if not services and not processes:
+        return None
+
+    lines = [
+        (
+            "Potential USB instrument conflict detected. This can cause "
+            "'Instrument Access Failed' errors with ColorMunki Smile and other "
+            "USB colorimeters:"
+        )
+    ]
+    if services:
+        lines.append("\nRunning X-Rite services:\n  - " + "\n  - ".join(services))
+    if processes:
+        lines.append(
+            "\nRunning ArgyllCMS measurement processes:\n  - "
+            + "\n  - ".join(processes)
+        )
+    lines.append(
+        "\nRecommended: Stop these services/processes before calibrating.\n\n"
+        "Do you want to continue anyway?"
+    )
+    return "\n".join(lines)
+
+
 @dataclass(frozen=True)
 class FastMatrixShaperChoiceInfo:
     """Pre-dialog state for ``calibrate_btn_handler``'s fast-matrix-shaper choice.
