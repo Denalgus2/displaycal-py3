@@ -4,6 +4,21 @@ All notable changes to DisplayCAL since the Python 3 port (3.9.x) are listed her
 
 The changelog of the original Python 2 DisplayCAL by Florian Höch (3.8.9.3 and earlier) is kept in [CHANGELOG-legacy.html](CHANGELOG-legacy.html).
 
+## Fork Additions (`Denalgus2/displaycal-py3`)
+
+Changes added on top of upstream `eoyilmaz/displaycal-py3` `develop` (`c6638275`):
+
+- **Windows ArgyllCMS 3.x & ColorMunki Smile USB driver support** (`DisplayCAL/usb_drivers.py`, `DisplayCAL/worker.py`, `DisplayCAL/util_win.py`):
+  - Fixed `install_argyll_instrument_drivers` to resolve local ArgyllCMS `usb/ArgyllCMS_install_USB.exe` (instead of dead `displaycal.net` URLs), pass valid `--noprompt --verbose` flags, fall back to `pnputil /add-driver ... /install` (handling exit code `3010`), and uninstall via `ArgyllCMS_uninstall_USB.exe` + localized `pnputil -e` parsing.
+  - Fixed `Worker.exec_cmd(..., asroot=True)` on Windows to read `win32process.GetExitCodeProcess()` and forward `working_dir` (`lpDirectory`).
+  - Added startup detection for connected non-HID instruments (such as ColorMunki Smile `USB\VID_0765&PID_6003`) missing the `libusb0` driver, and automatic re-enumeration after driver installation.
+- **Calibration pre-flight guards & smooth Windows UX** (`DisplayCAL/preflight_checks.py`, `DisplayCAL/instrument_setup.py`, `DisplayCAL/ui/main_window.py`, `DisplayCAL/display_cal.py`):
+  - Added Windows HDR / Windows 11 Automatic Color Management (ACM) and USB conflict (X-Rite services / stale Argyll processes) pre-flight warnings before live calibration/profiling.
+  - Added ColorMunki Smile EDID-matched CCMX online database suggestion at startup and fixed Python 3 iterator exhaustion in wx `check_instrument_setup`.
+  - Added debounced Windows `WM_DEVICECHANGE` USB hotplug refresh in the Qt main window and automatic local ArgyllCMS discovery (`DisplayCAL/argyll.py`).
+- **Streamlined Windows setup & native `.exe` tools** (`windows/`, `patches/argyllcms-3.5.0-colormunki-smile.patch`, `docs/FORK_CHANGES.md`):
+  - Added one-step Windows setup/launcher scripts, native C# `.exe` installer/launcher/driver-tester sources (`windows/build-exes.ps1`), and the ArgyllCMS 3.5.0 `i1disp.c` ColorMunki Smile patch.
+
 ## 3.10.0 - Unreleased
 
 DisplayCAL 3.10.0 is the first release that ships a second user interface built on Qt (PySide6), next to the existing wxPython one. Almost every window has been ported, and we'd like you to start using it. This release also drops Python 3.9 and 3.10, and fixes a long list of crashes and accuracy issues reported since 3.9.19.
